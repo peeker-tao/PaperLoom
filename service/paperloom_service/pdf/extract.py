@@ -18,6 +18,7 @@ from pdfminer.high_level import extract_pages
 from pdfminer.layout import LAParams, LTChar, LTTextContainer, LTTextLine
 
 from .figures import insert_figures
+from .ink import provider as ink_provider
 
 log = logging.getLogger("paperloom.pdf")
 
@@ -44,7 +45,10 @@ log = logging.getLogger("paperloom.pdf")
 #     longer mistaken for prose, a running head no longer ends the crop, and a
 #     drawing that sits in one column of a two-column page is cut on its own
 #     side of the gutter.
-PARSER_VERSION = 11
+# v12: appendix numbering ("Figure A5", "Table A1") counts as a caption — ten
+#     pictures per paper were missing without it — and a band that had to be
+#     closed at the page margin is trimmed to the ink it contains.
+PARSER_VERSION = 12
 
 MIN_CHARS_PER_PAGE = 60
 # Lines shorter than this carry no prose and only break paragraph merging.
@@ -1127,9 +1131,13 @@ def parse_pdf(path: Path, title: str = "") -> dict:
     # Those were shown as separate paragraphs and translated as fragments.
     _lift_inline_labels(merged_segments, vocab)
     merged_segments = _join_broken_segments(merged_segments, vocab)
-    # A caption plus the empty space next to it is a picture; the reading view
-    # draws it from the page bitmap instead of pretending it does not exist.
-    merged_segments = insert_figures(merged_segments, sizes)
+    # A caption plus the space next to it is a picture; the reading view draws
+    # it from the page bitmap instead of pretending it does not exist. The text
+    # layer cannot see a drawing, so the probe measures the ink: it is what
+    # tells a picture apart from the table above it (or from white space).
+    merged_segments = insert_figures(
+        merged_segments, sizes, ink=ink_provider(path)
+    )
 
     # Re-number ids sequentially per page: the injected figure segments need
     # their own slot, and stable ids keep reading state and citations valid.

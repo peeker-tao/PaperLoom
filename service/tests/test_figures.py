@@ -236,3 +236,103 @@ def test_a_picture_beside_a_paragraph_is_still_found():
     assert x0 >= 280.0
     assert x1 <= 560.0 + PAD
 
+
+def ink_with(span: tuple[float, float], height: float = 792.0):
+    """An InkMap whose only ink is inside ``span`` (PDF points, y up)."""
+    from paperloom_service.pdf.ink import InkMap
+
+    grid = []
+    for row in range(int(height)):
+        bottom = height - (row + 1)
+        top = height - row
+        inside = span[0] < top and span[1] > bottom
+        grid.append((3 if inside else 0,))
+    return InkMap(grid=tuple(grid), scale=1.0, width_pt=595.0, height_pt=height)
+
+
+def test_a_band_that_had_to_use_the_page_margin_is_trimmed_to_the_ink():
+    """With no text above it, only the ink can say where the drawing stops.
+
+    This is the appendix case: a caption with nothing above it, so the band ran
+    to the page margin and a third of the page of white space was included.
+    """
+    segments = [
+        seg("p1-s0", 1, "caption", "Figure A8: Qualitative results.", [40, 380, 560, 400]),
+    ]
+    ink = ink_with((450.0, 600.0))
+    figures = detect_figures(segments, {1: (595.0, 792.0)}, ink=lambda _page: ink)
+    assert len(figures) == 1
+    y0, y1 = figures[0]["bbox"][1], figures[0]["bbox"][3]
+    # The band ran from 400 to the page margin (727); the drawing is 450..600.
+    assert y1 < 620.0
+    assert (y1 - y0) < 200.0
+
+
+def test_a_margin_band_with_no_ink_is_not_a_picture():
+    """Empty space above a caption is not a figure, however tall the band."""
+    segments = [
+        seg("p1-s0", 1, "caption", "Figure A8: Qualitative results.", [40, 380, 560, 400]),
+    ]
+    ink = ink_with((200.0, 300.0))  # the only ink sits below the caption
+    figures = detect_figures(segments, {1: (595.0, 792.0)}, ink=lambda _page: ink)
+    assert figures == []
+
+
+def test_a_text_bounded_band_keeps_its_text_geometry():
+    """Ink only refines the case the text layer could not answer.
+
+    A band closed by a real text block is already an answer; trimming it by ink
+    once cut multi-panel drawings in half, because a gap between two rows of
+    sub-figures is the same size as a gap between two separate objects.
+    """
+    segments = [
+        seg("p1-s0", 1, "body", "Prose above.", [40, 620, 560, 660]),
+        seg("p1-s1", 1, "caption", "Fig. 4: Two panels.", [40, 380, 560, 400]),
+        seg("p1-s2", 1, "body", "Prose below.", [40, 300, 560, 340]),
+    ]
+    # Ink only in the middle of the band: refused as a trim, so the text band
+    # survives in full.
+    ink = ink_with((500.0, 560.0))
+    figures = detect_figures(segments, {1: (595.0, 792.0)}, ink=lambda _page: ink)
+    assert len(figures) == 1
+    assert figures[0]["bbox"] == [40.0 - PAD, 400.0, 560.0 + PAD, 620.0]
+
+
+def test_appendix_numbering_is_a_caption():
+    """Appendix figures are numbered separately ("Figure A5", "Table A1").
+
+    A rule that only accepted digits read them as ordinary paragraphs, so every
+    appendix picture was missing — eight of them in the paper that reported it.
+    """
+    for text in (
+        "Figure A5. Qualitative Results on Real RGB-IR Image Pairs.",
+        "Fig. S3: Supplementary ablation on the masking ratio.",
+        "Table A1. Quantitative Evaluation of Infrared Generation.",
+        "Figure B.12 - A dotted sub-number.",
+    ):
+        segments = [
+            seg("p1-s0", 1, "body", "A paragraph above the picture.", [40, 700, 560, 740]),
+            seg("p1-s1", 1, "body", text, [40, 380, 560, 400]),
+        ]
+        figures = detect_figures(segments, {1: (595.0, 792.0)})
+        assert len(figures) == 1, text
+        assert figures[0]["before"] == "p1-s1", text
+
+
+def test_a_sentence_about_a_numbered_figure_is_still_prose():
+    """The appendix prefix must not turn prose into captions.
+
+    "Figure 3a sweeps the parameter space" and "Tab. 5, we additionally ..."
+    both start with a label; neither is a caption.
+    """
+    for text in (
+        "Figure 3a sweeps the corruption parameter space over four masks.",
+        "Tab. 5, we additionally include SpatialVID, a large internal set.",
+        "Fig. A5 compares the two backbones on the same pairs",
+    ):
+        segments = [
+            seg("p1-s0", 1, "body", text, [40, 700, 560, 720]),
+            seg("p1-s1", 1, "body", "More prose below it.", [40, 660, 560, 680]),
+        ]
+        assert detect_figures(segments, {1: (595.0, 792.0)}) == [], text
+

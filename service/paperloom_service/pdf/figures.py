@@ -17,9 +17,13 @@ from __future__ import annotations
 
 import re
 
-# "Figure 3.", "Fig. 2:", "TABLE IV", "Table 1 |" — the caption label.
+# "Figure 3.", "Fig. 2:", "TABLE IV", "Table 1 |" — the caption label. The number
+# may carry an appendix prefix ("Figure A5.", "Table A1.", "Fig. S3."): appendix
+# figures are numbered separately from the body, so a rule that only accepts
+# digits silently dropped every one of them — eight pictures in one paper.
 CAPTION_LABEL_RE = re.compile(
-    r"^(?P<label>figure|fig\.?|table|tab\.?)\s*(?P<num>[0-9]{1,3}|[IVX]{1,5})\b"
+    r"^(?P<label>figure|fig\.?|table|tab\.?)\s*"
+    r"(?P<num>(?:[A-Z]\.?)?[0-9]{1,3}|[IVX]{1,5})\b"
     r"(?P<rest>.*)$",
     re.IGNORECASE,
 )
@@ -328,28 +332,22 @@ def _gap(caption: dict, region: list[float], above: bool) -> float:
     return region[3] - region[1]
 
 
-def _region(
+def _band(
     caption: dict,
     segments: list[dict],
     span: tuple[float, float],
     *,
     above: bool,
     page_height: float | None = None,
-    page_width: float | None = None,
     margin: float = 45.0,
-) -> list[float] | None:
-    """Return ``[x0, y0, x1, y1]`` for the picture area, or None.
+) -> tuple[list[float], bool] | None:
+    """The area worth searching for a picture, and whether it is a guess.
 
     ``above`` is the usual direction for figures (caption underneath) and
-    ``below`` for tables (caption on top), but both conventions exist in the
-    wild — and stacked tables put a plausible-looking area on the wrong side —
-    so the caller compares both candidates instead of trusting one.
-
-    The region is bounded by a neighbouring text block. The one exception is a
-    caption with no text at all above it: that is the signature of a full-width
-    teaser figure at the top of a page, where the page margin is the only honest
-    boundary. Downward there is no such case, and the fallback there produced
-    whole-page crops.
+    ``below`` for tables (caption on top). The one loose case is a caption with
+    no text above it at all — the signature of a teaser figure at the top of a
+    page — where the page margin is the only honest boundary; the flag says so,
+    and the caller may then ask the ink where the drawing really ends.
     """
     x0, x1 = span
     cb = caption["bbox"]
@@ -359,14 +357,51 @@ def _region(
             if page_height is None:
                 return None
             edge = page_height - margin
-        # bbox is [x0, y0(bottom), x1, y1(top)]: the picture sits between the
-        # caption's top edge and the bottom edge of the block above it.
-        region = [x0, cb[3], x1, edge]
-    else:
-        edge = _neighbour_bottom(caption, segments, span)
-        if edge is None:
-            return None
-        region = [x0, edge, x1, cb[1]]
+            # bbox is [x0, y0(bottom), x1, y1(top)]: the picture sits between
+            # the caption's top edge and the bottom edge of the block above it.
+            return ([x0, cb[3], x1, edge], True)
+        return ([x0, cb[3], x1, edge], False)
+    edge = _neighbour_bottom(caption, segments, span)
+    if edge is None:
+        return None
+    return ([x0, edge, x1, cb[1]], False)
+
+
+def _ink_extent(band: list[float], ink) -> tuple[float, float] | None:
+    """The vertical extent of ink inside a band, or None when it is empty.
+
+    Used only where the text layer has nothing to say: a caption with no block
+    above it at all, so only the page margin could close the region. Splitting
+    a band *at* a blank was measured and rejected — the gap between two rows of
+    sub-figures (8.7pt) is the same size as the gap between a picture and the
+    next object (7-21pt), so segmenting on ink cut pictures in half as often as
+    it trimmed a neighbour.
+    """
+    top_row = max(0, ink.row_of(band[3]))
+    bottom_row = min(
+        round(ink.height_pt * ink.scale) - 1, ink.row_of(band[1])
+    )
+    if bottom_row < top_row:
+        return None
+    # Rows are counted only inside this span: on a two-column page the other
+    # column's paragraphs would otherwise read as ink belonging to the picture.
+    rows = ink.rows_in(band[0], band[2])
+    min_ink = max(1, round(ink.scale * 1.5))
+    inked = [row for row in range(top_row, bottom_row + 1) if rows[row] >= min_ink]
+    if not inked:
+        return None
+    return (ink.bottom_of(inked[-1]), ink.top_of(inked[0]))
+
+
+def _text_region(
+    band: list[float],
+    segments: list[dict],
+    caption: dict,
+    page_width: float | None,
+) -> list[float] | None:
+    """The text-only answer: the band, widened over the drawing's own cells."""
+    x0, y0, x1, y1 = band
+    region = [x0, y0, x1, y1]
     if not _valid(region, segments, caption):
         return None
     widened = _widen_to_content(region, segments, caption)
@@ -385,6 +420,42 @@ def _region(
     return region
 
 
+def _region(
+    caption: dict,
+    segments: list[dict],
+    span: tuple[float, float],
+    *,
+    above: bool,
+    page_height: float | None = None,
+    page_width: float | None = None,
+    margin: float = 45.0,
+    ink=None,
+) -> list[float] | None:
+    """Return ``[x0, y0, x1, y1]`` for the picture area, or None.
+
+    Everything here is text geometry, with one exception: when the band had to
+    be closed at the page margin because no text block sits above the caption,
+    the text layer knows nothing about where the drawing ends — a third of the
+    page of white space was included. There the ink extent is measured instead.
+    """
+    found = _band(
+        caption, segments, span, above=above, page_height=page_height, margin=margin
+    )
+    if found is None:
+        return None
+    band, at_margin = found
+    if band is None:
+        return None
+    if ink is not None and at_margin:
+        extent = _ink_extent(band, ink)
+        if extent is None:
+            # A band running to the page margin with no ink in it is empty
+            # space, not a picture.
+            return None
+        band = [band[0], extent[0], band[2], extent[1]]
+    return _text_region(band, segments, caption, page_width)
+
+
 def _overlap_ratio(a: list[float], b: list[float]) -> float:
     """Intersection area as a fraction of the smaller rectangle."""
     ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
@@ -396,13 +467,19 @@ def _overlap_ratio(a: list[float], b: list[float]) -> float:
 
 
 def detect_figures(
-    segments: list[dict], page_sizes: dict[int, tuple[float, float]] | None = None
+    segments: list[dict],
+    page_sizes: dict[int, tuple[float, float]] | None = None,
+    ink=None,
 ) -> list[dict]:
     """Build ``figure`` segments for the pictures the captions refer to.
 
     Returns the segments to *insert*, each with a ``before`` key naming the
     caption id it belongs to, so the caller can place them in reading order
     (picture first, caption underneath) without guessing.
+
+    ``ink`` is an optional ``page -> InkMap`` callable. Without it the regions
+    come from the text layer alone, which cannot see a drawing: that is the
+    fallback for tests and for a build without pdfium.
     """
     figures: list[dict] = []
     margin = _top_margin(segments, page_sizes)
@@ -431,6 +508,7 @@ def detect_figures(
             # a plausible-looking answer, so preference goes to the tighter
             # crop: that is the block the caption actually labels.
             preferred = not is_table
+            measured = ink(page) if ink is not None else None
             region = None
             for span in _candidate_spans(seg, segs):
                 candidates: list[tuple[float, bool, list[float]]] = []
@@ -443,11 +521,18 @@ def detect_figures(
                         page_height=page_height,
                         page_width=page_width,
                         margin=margin,
+                        ink=measured,
                     )
                     if found is not None:
                         candidates.append((_gap(seg, found, above), above, found))
                 if candidates:
-                    candidates.sort(key=lambda item: (item[0], item[1] != preferred))
+                    if measured is not None:
+                        # Ink already decided which side holds the drawing, so
+                        # the conventional direction wins outright; the height
+                        # heuristic only matters when there is no ink to ask.
+                        candidates.sort(key=lambda item: item[1] != preferred)
+                    else:
+                        candidates.sort(key=lambda item: (item[0], item[1] != preferred))
                     region = candidates[0][2]
                     break
             if region is None:
@@ -478,10 +563,12 @@ def detect_figures(
 
 
 def insert_figures(
-    segments: list[dict], page_sizes: dict[int, tuple[float, float]] | None = None
+    segments: list[dict],
+    page_sizes: dict[int, tuple[float, float]] | None = None,
+    ink=None,
 ) -> list[dict]:
     """Return a new list with the picture segments placed before their caption."""
-    figures = detect_figures(segments, page_sizes)
+    figures = detect_figures(segments, page_sizes, ink=ink)
     if not figures:
         return list(segments)
     by_caption: dict[str, list[dict]] = {}
