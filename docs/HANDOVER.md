@@ -42,8 +42,7 @@ FastAPI + uvicorn + SQLite(WAL, FTS5) + SSE + httpx + pdfminer.six + pypdfium2 +
 
 | 项 | 值 | 说明 |
 | --- | --- | --- |
-| Git HEAD | `cc39154` "Write the handover: what is true now, and how this project gets verified" | 与 origin/main **同步**（已验证 2026-12-01） |
-| origin/main | `cc39154` | — |
+| Git HEAD | 与 origin/main **同步**（`git rev-parse --short HEAD` == `origin/main`，已验证 2026-12-01） | 交接时 HEAD 为 `acc9aee`；以命令为准，不要照抄哈希 |
 | 版本 | `0.3.0`（`plugin/manifest.json`） | 自 `v0.3.0` tag（`1aeb3d0`）以来有 **6 个未发布提交** |
 | 解析版本 | `PARSER_VERSION = 12`（`service/paperloom_service/pdf/extract.py:51`） | 改动解析/几何必须 +1，否则已入库论文不会重解析 |
 | 服务端测试 | **251 passed**（`pytest service -q`） | 已验证（2026-12-01） |
@@ -384,10 +383,10 @@ PDF 原文是三套不同的渲染。把用户截图里的文字去 `segments` �
 
 ### 8.1 推送状态：已同步（无遗留）
 
-曾经有 1 个提交因 GitHub 443 连不上而滞留在本地；2026-12-01 重试成功，
-`8b3d926..cc39154  main -> main`，现在 HEAD == origin/main == `cc39154`。
+曾经有 1 个提交因 GitHub 443 连不上而滞留在本地；2026-12-01 重试成功
+（`8b3d926..cc39154  main -> main`），现在 HEAD == origin/main。
 
-若之后再遇到推送失败，本机网络对 GitHub 的连通性时好时坏（本次重试 3 次均超时，
+若之后再遇到推送失败，本机网络对 GitHub 的连通性时好时坏（某次重试 3 次均超时，
 次日一次就成功）。**重试即可，不要改用 force push**。
 
 ### 8.2 工作区有 4 个文件的未提交改动（**纯格式化**）
@@ -459,7 +458,7 @@ MINIMA 上这几张框多了内容：
 
 1. 读 §1 的三条铁律、§5 的决策清单。**不要**在没有理由的情况下重构 `figures.py`。
 2. `.\scripts\check.ps1` —— 确认基线全绿（应为 251 + 105）。
-3. `git log --oneline -8` + `git status` —— 确认 HEAD `cc39154`、有无未提交改动。
+3. `git log --oneline -8` + `git status` —— 确认与 origin 同步、有无未提交改动。
 4. 看一眼 §8 的已知问题，避免把「已知且刻意保留」当成 bug 去"修"。
 5. 要改解析/几何：先按 §7.2 写一个一次性诊断脚本（放 `%TEMP%`，**不要进仓库**），
    拿 `eecb49c7d1ca8c1c`（MINIMA）当基准，改前后都用拼图目视。
