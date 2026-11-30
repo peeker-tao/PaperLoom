@@ -277,7 +277,7 @@ cd plugin; node test\figures.test.mjs       # 单个插件测试（实际在 ser
 # 之后需把 dist\updates.json 复制到仓库根的 updates.json
 ```
 
-### 6.3 起重启服务（调试 UI/接口时）
+### 6.3 重启服务（调试 UI/接口时）
 
 旧版：`%TEMP%\paperloom-preview\_restart_service.py`（若仍存在）会杀掉 23151 监听进程
 并重新 spawn。要点：
